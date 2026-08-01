@@ -1,6 +1,5 @@
 allowBuilds:
-  '@yrchat/plugin-vite@git+ssh://git@github.com/NyachoFlow/yrchat-plugin-sdk.git#9f5550d99cd861743b4a7146f6a071caf405e8eb': set this to true or false
-  '@yrchat/plugin-vite@git+ssh://git@github.com/YRwuhu/yrchat-plugin-sdk.git#84523e569dd72e6149de3a953df298f992cded99': true
+  '@yrchat/plugin-vite@https://codeload.github.com/YRwuhu/yrchat-plugin-sdk/tar.gz/7c3533884e31583c46f2df5b6cad812b2248746f': true
   esbuild: true
 minimumReleaseAgeExclude:
   - '@yrchat/plugin-sdk@0.1.0'

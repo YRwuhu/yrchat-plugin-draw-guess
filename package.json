@@ -17,7 +17,7 @@
   "devDependencies": {
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
-    "@yrchat/plugin-vite": "github:YRwuhu/yrchat-plugin-sdk#84523e5",
+    "@yrchat/plugin-vite": "github:YRwuhu/yrchat-plugin-sdk#7c35338",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^7.0.2",
     "vite": "^5.4.10"
