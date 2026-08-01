@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-yrchat-plugin-sdk = { git = "https://github.com/NyachoFlow/yrchat-plugin-sdk.git", rev = "7c35338" }
+yrchat-plugin-sdk = { git = "https://github.com/YRwuhu/yrchat-plugin-sdk.git", rev = "7c35338" }
 
 [profile.release]
 opt-level = "s"

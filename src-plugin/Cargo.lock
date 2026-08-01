@@ -393,7 +393,7 @@ dependencies = [
 [[package]]
 name = "yrchat-plugin-sdk"
 version = "0.1.2"
-source = "git+https://github.com/NyachoFlow/yrchat-plugin-sdk.git?rev=7c35338#7c3533884e31583c46f2df5b6cad812b2248746f"
+source = "git+https://github.com/YRwuhu/yrchat-plugin-sdk.git?rev=7c35338#7c3533884e31583c46f2df5b6cad812b2248746f"
 dependencies = [
  "ciborium",
  "serde",
