@@ -84,19 +84,36 @@ fn normalize_topic(value: &str) -> String {
 }
 
 fn parse_match(value: &Value) -> bool {
-    let normalized: String = value
+    let compact: String = value
         .as_str()
         .unwrap_or_default()
-        .trim()
-        .trim_matches('`')
         .chars()
+        .filter(|ch| !ch.is_whitespace() && !is_answer_punctuation(*ch))
         .map(fold_fullwidth_ascii)
         .collect::<String>()
         .to_lowercase();
+    if compact.is_empty() {
+        return false;
+    }
+    // Reject explicit negatives before the affirmative prefix matching below,
+    // so answers like "不是", "不对", "算了" or "是不像" never count as a match.
+    if compact.starts_with("不是")
+        || compact.starts_with("是不")
+        || compact.starts_with("不对")
+        || compact.starts_with("对不")
+        || compact.starts_with("否")
+        || compact.starts_with("算了")
+    {
+        return false;
+    }
     matches!(
-        normalized.as_str(),
-        "true" | "yes" | "y" | "ture" | "是" | "对" | "正确" | "对了" | "√"
-    )
+        compact.as_str(),
+        "true" | "yes" | "y" | "ture" | "t" | "yeah" | "yep" | "correct" | "right"
+            | "√" | "✓" | "✔"
+    ) || compact.starts_with("是")
+        || compact.starts_with("对")
+        || compact.starts_with("没错")
+        || compact.starts_with("算")
 }
 
 /// Maps full-width ASCII letters (e.g. ＴＲＵＥ) to their ASCII form.
@@ -108,6 +125,27 @@ fn fold_fullwidth_ascii(ch: char) -> char {
     } else {
         ch
     }
+}
+
+/// Punctuation and quote characters stripped when normalizing answers, so
+/// "是的。" and `苹果` both fold to their bare word form.
+fn is_answer_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '。' | '，' | ',' | '！' | '!' | '？' | '?' | '；' | ';' | '、' | '…' | '·' | '.'
+            | '`' | '"' | '\'' | '“' | '”' | '‘' | '’' | '(' | ')' | '（' | '）' | '-' | '_'
+    )
+}
+
+/// Folds a word for comparison: drops whitespace and punctuation and maps
+/// full-width ASCII to its half-width form.
+fn fold_answer(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !is_answer_punctuation(*ch))
+        .map(fold_fullwidth_ascii)
+        .collect::<String>()
+        .to_lowercase()
 }
 
 fn ai_chat(
@@ -322,6 +360,29 @@ impl Plugin for DrawGuessPlugin {
                     Ok(vision) => vision,
                     Err(error) => return PluginResponse::error(error),
                 };
+                // The vision model already named the exact answer, so skip the
+                // second verification chat and judge it correct right away —
+                // regardless of the model's confidence. Without this, a
+                // strict-format slip in the verdict reply (e.g. "是的。") could
+                // wrongly fail an otherwise exact guess.
+                if !fold_answer(&answer).is_empty()
+                    && fold_answer(&vision.guess) == fold_answer(&answer)
+                {
+                    self.answer = None;
+                    self.last_result = Some(RoundResult {
+                        answer: answer.clone(),
+                        guess: vision.guess.clone(),
+                        abstract_level: vision.abstract_level.clone(),
+                        result: "correct".to_string(),
+                    });
+                    return complete_result(
+                        answer,
+                        vision.guess,
+                        vision.abstract_level,
+                        "correct".to_string(),
+                        String::new(),
+                    );
+                }
                 if vision.confidence.eq_ignore_ascii_case("low") || vision.guess.is_empty() {
                     // Nothing to judge: end the round here without a comment.
                     self.answer = None;
@@ -439,6 +500,19 @@ mod tests {
         assert!(parse_match(&Value::String("ＴＲＵＥ".to_string())));
         assert!(parse_match(&Value::String("yes".to_string())));
         assert!(!parse_match(&Value::String("不确定".to_string())));
+        assert!(parse_match(&Value::String("是的。".to_string())));
+        assert!(parse_match(&Value::String("是！".to_string())));
+        assert!(parse_match(&Value::String("对的".to_string())));
+        assert!(parse_match(&Value::String("没错".to_string())));
+        assert!(parse_match(&Value::String("true.".to_string())));
+        assert!(!parse_match(&Value::String("不对".to_string())));
+        assert!(!parse_match(&Value::String("不是".to_string())));
+        assert!(!parse_match(&Value::String("算了".to_string())));
+        assert!(!parse_match(&Value::String("对不对".to_string())));
+        assert!(!parse_match(&Value::String("是不像".to_string())));
+        assert!(!parse_match(&Value::String("对不上".to_string())));
+        assert_eq!(fold_answer("苹果。"), fold_answer("苹果"));
+        assert_eq!(fold_answer("ＴＶ"), fold_answer("tv"));
         assert!(parse_vision(&Value::String(
             "```json\n{\"guess\":\"猫\",\"confidence\":\"high\"}\n```".to_string()
         ))
@@ -495,7 +569,8 @@ mod tests {
             PluginHostResult {
                 ok: true,
                 value: Value::String(
-                    "{\"guess\":\"苹果\",\"confidence\":\"high\",\"abstract_level\":\"简单\"}".to_string(),
+                    "{\"guess\":\"红苹果\",\"confidence\":\"high\",\"abstract_level\":\"简单\"}"
+                        .to_string(),
                 ),
                 error: String::new(),
             },
@@ -547,6 +622,66 @@ mod tests {
                     && value["result"] == "correct"
         ));
         assert!(plugin.last_result.is_none(), "comment context must be consumed");
+    }
+
+    #[test]
+    fn exact_vision_guess_completes_as_correct_without_verdict_chat() {
+        let mut plugin = DrawGuessPlugin::default();
+        plugin.resume(
+            Continuation::Topic,
+            PluginHostResult {
+                ok: true,
+                value: Value::String("苹果".to_string()),
+                error: String::new(),
+            },
+        );
+        // The vision model names the exact answer (with trailing punctuation);
+        // the round must complete as correct without a second verification chat.
+        let completed = plugin.resume(
+            Continuation::Vision {
+                answer: "苹果".to_string(),
+            },
+            PluginHostResult {
+                ok: true,
+                value: Value::String(
+                    "{\"guess\":\"苹果。\",\"confidence\":\"high\",\"abstract_level\":\"简单\"}"
+                        .to_string(),
+                ),
+                error: String::new(),
+            },
+        );
+        let PluginResponse::Complete(value) = completed else {
+            panic!("exact guess should complete without a verdict chat");
+        };
+        assert_eq!(value["result"], "correct");
+        assert!(plugin.last_result.is_some(), "comment context must be retained");
+
+        // An exact guess is still correct when the model marked it low-confidence.
+        plugin.resume(
+            Continuation::Topic,
+            PluginHostResult {
+                ok: true,
+                value: Value::String("月亮".to_string()),
+                error: String::new(),
+            },
+        );
+        let completed = plugin.resume(
+            Continuation::Vision {
+                answer: "月亮".to_string(),
+            },
+            PluginHostResult {
+                ok: true,
+                value: Value::String(
+                    "{\"guess\":\"月亮\",\"confidence\":\"low\",\"abstract_level\":\"简单\"}"
+                        .to_string(),
+                ),
+                error: String::new(),
+            },
+        );
+        let PluginResponse::Complete(value) = completed else {
+            panic!("exact low-confidence guess should still complete as correct");
+        };
+        assert_eq!(value["result"], "correct");
     }
 
     #[test]
