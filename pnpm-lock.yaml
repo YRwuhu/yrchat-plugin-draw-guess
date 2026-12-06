@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@yrchat/plugin-sdk':
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-sdk-0.1.1.tgz
+        version: https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-sdk-0.1.1.tgz
       lucide-react:
         specifier: 0.468.0
         version: 0.468.0(react@19.2.8)
@@ -31,8 +31,8 @@ importers:
         specifier: ^4.3.4
         version: 4.7.0(vite@5.4.21)
       '@yrchat/plugin-vite':
-        specifier: github:YRwuhu/yrchat-plugin-sdk#7c35338
-        version: https://codeload.github.com/YRwuhu/yrchat-plugin-sdk/tar.gz/7c3533884e31583c46f2df5b6cad812b2248746f(vite@5.4.21)
+        specifier: https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-vite-0.1.2.tgz
+        version: https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-vite-0.1.2.tgz(vite@5.4.21)
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -572,12 +572,13 @@ packages:
     peerDependencies:
       vite: ^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0
 
-  '@yrchat/plugin-sdk@0.1.0':
-    resolution: {integrity: sha512-VuuN0oa4OrmwYkWqsm9wyencJReDDOtrCEHNQrmsrGtgv/jYC2Hmckmj4L/Jj85IimjzOqqfkI+3grL2GJbvIA==}
+  '@yrchat/plugin-sdk@https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-sdk-0.1.1.tgz':
+    resolution: {integrity: sha256-a0B5VcAcKGcchT3LTZXBK0Vhv51dUAC/udAkvyxSrbU=, tarball: https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-sdk-0.1.1.tgz}
+    version: 0.1.1
     engines: {node: '>=18'}
 
-  '@yrchat/plugin-vite@https://codeload.github.com/YRwuhu/yrchat-plugin-sdk/tar.gz/7c3533884e31583c46f2df5b6cad812b2248746f':
-    resolution: {gitHosted: true, tarball: https://codeload.github.com/YRwuhu/yrchat-plugin-sdk/tar.gz/7c3533884e31583c46f2df5b6cad812b2248746f}
+  '@yrchat/plugin-vite@https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-vite-0.1.2.tgz':
+    resolution: {integrity: sha512-dS5o4UtKkYsJk5x80P+B3saVA7XqoIn/vtSFh6cMmVgeEK+qGePPKCuxIp1dLXdrflzjbeTjZd+8NgpoJjF9MA==, tarball: https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-vite-0.1.2.tgz}
     version: 0.1.2
     engines: {node: '>=18'}
     peerDependencies:
@@ -1149,11 +1150,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@yrchat/plugin-sdk@0.1.0':
+  '@yrchat/plugin-sdk@https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-sdk-0.1.1.tgz':
     dependencies:
       '@tauri-apps/api': 2.11.1
 
-  '@yrchat/plugin-vite@https://codeload.github.com/YRwuhu/yrchat-plugin-sdk/tar.gz/7c3533884e31583c46f2df5b6cad812b2248746f(vite@5.4.21)':
+  '@yrchat/plugin-vite@https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-vite-0.1.2.tgz(vite@5.4.21)':
     dependencies:
       ajv: 8.20.0
       fflate: 0.8.3

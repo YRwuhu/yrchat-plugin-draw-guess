@@ -1,6 +1,6 @@
 {
   "name": "yrchat-plugin-draw-guess",
-  "version": "1.1.3",
+  "version": "1.1.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "check": "tsc --noEmit && cargo test --manifest-path src-plugin/Cargo.toml"
   },
   "dependencies": {
-    "@yrchat/plugin-sdk": "^0.1.0",
+    "@yrchat/plugin-sdk": "https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-sdk-0.1.1.tgz",
     "lucide-react": "0.468.0",
     "react": "19.2.8",
     "react-dom": "19.2.8"
@@ -17,7 +17,7 @@
   "devDependencies": {
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
-    "@yrchat/plugin-vite": "github:YRwuhu/yrchat-plugin-sdk#7c35338",
+    "@yrchat/plugin-vite": "https://github.com/YRwuhu/yrchat-plugin-sdk/releases/download/plugin-sdk-v0.1.1/yrchat-plugin-vite-0.1.2.tgz",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^7.0.2",
     "vite": "^5.4.10"

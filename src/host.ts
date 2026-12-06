@@ -36,3 +36,7 @@ export async function invokePlugin<T>(operation: string, payload: Record<string,
 export async function closePluginWindow(): Promise<void> {
   await host.close();
 }
+
+export async function publishDialogMessage(text: string, emotion = '正常'): Promise<void> {
+  await host.publishMessage(text, emotion);
+}

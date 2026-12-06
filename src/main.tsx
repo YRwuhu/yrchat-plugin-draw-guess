@@ -1,7 +1,7 @@
 import { PointerEvent, StrictMode, useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { ArrowLeft, Clock3, Eraser, RefreshCw, Send } from 'lucide-react';
-import { closePluginWindow, invokePlugin } from './host';
+import { closePluginWindow, invokePlugin, publishDialogMessage } from './host';
 import './styles.css';
 
 interface DrawResult {
@@ -10,6 +10,7 @@ interface DrawResult {
   result: string;
   comment: string;
   abstract_level: string;
+  emotion: string;
 }
 
 const COLORS = ['#15171a', '#e45d68', '#2fb67c', '#4f8cff', '#f2b84b', '#9b6de3', '#22a6a1', '#ffffff'];
@@ -107,6 +108,8 @@ function DrawGuess() {
       const commented = await invokePlugin<DrawResult>('comment');
       if (round === roundRef.current && mountedRef.current && commented.comment) {
         setResult((current) => (current ? { ...current, comment: commented.comment } : current));
+        void publishDialogMessage(commented.comment, commented.emotion || '正常')
+          .catch((reason) => console.error('Unable to publish draw-and-guess comment', reason));
       }
     } catch {
       // The comment is best-effort; the round result is already displayed.
@@ -134,6 +137,13 @@ function DrawGuess() {
       const response = await invokePlugin<DrawResult>('submit_drawing', { imageB64 });
       if (round === roundRef.current && mountedRef.current) {
         setResult(response);
+        const line = response.guess ? `我猜这是${response.guess}。` : '这幅画我暂时没猜出来。';
+        void publishDialogMessage(line, response.emotion || '正常')
+          .catch((reason) => console.error('Unable to publish draw-and-guess guess', reason));
+        if (response.comment) {
+          void publishDialogMessage(response.comment, response.emotion || '正常')
+            .catch((reason) => console.error('Unable to publish draw-and-guess comment', reason));
+        }
         void fetchCharacterComment(round);
       }
     } catch (reason) {

@@ -13,6 +13,7 @@ use yrchat_plugin_sdk::{
 struct DrawGuessPlugin {
     answer: Option<String>,
     last_result: Option<RoundResult>,
+    generation: u64,
 }
 
 /// Context retained after the main chain finishes, consumed by the async
@@ -27,27 +28,28 @@ struct RoundResult {
 
 #[derive(Deserialize, Serialize)]
 enum Continuation {
-    Topic,
-    Vision {
-        answer: String,
+    Topic {
+        generation: u64,
     },
-    Verdict {
+    Vision {
+        generation: u64,
         answer: String,
-        guess: String,
-        abstract_level: String,
     },
     Comment {
+        generation: u64,
         answer: String,
         guess: String,
         abstract_level: String,
         result: String,
     },
     TachieEmotion {
+        generation: u64,
         answer: String,
         guess: String,
         abstract_level: String,
         result: String,
         comment: String,
+        emotion: String,
     },
 }
 
@@ -55,6 +57,8 @@ enum Continuation {
 struct VisionGuess {
     #[serde(default)]
     guess: String,
+    #[serde(default)]
+    is_correct: Option<bool>,
     #[serde(default = "default_confidence")]
     confidence: String,
     #[serde(default = "default_abstract_level")]
@@ -83,39 +87,6 @@ fn normalize_topic(value: &str) -> String {
         .collect()
 }
 
-fn parse_match(value: &Value) -> bool {
-    let compact: String = value
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .filter(|ch| !ch.is_whitespace() && !is_answer_punctuation(*ch))
-        .map(fold_fullwidth_ascii)
-        .collect::<String>()
-        .to_lowercase();
-    if compact.is_empty() {
-        return false;
-    }
-    // Reject explicit negatives before the affirmative prefix matching below,
-    // so answers like "不是", "不对", "算了" or "是不像" never count as a match.
-    if compact.starts_with("不是")
-        || compact.starts_with("是不")
-        || compact.starts_with("不对")
-        || compact.starts_with("对不")
-        || compact.starts_with("否")
-        || compact.starts_with("算了")
-    {
-        return false;
-    }
-    matches!(
-        compact.as_str(),
-        "true" | "yes" | "y" | "ture" | "t" | "yeah" | "yep" | "correct" | "right"
-            | "√" | "✓" | "✔"
-    ) || compact.starts_with("是")
-        || compact.starts_with("对")
-        || compact.starts_with("没错")
-        || compact.starts_with("算")
-}
-
 /// Maps full-width ASCII letters (e.g. ＴＲＵＥ) to their ASCII form.
 fn fold_fullwidth_ascii(ch: char) -> char {
     if ('Ａ'..='Ｚ').contains(&ch) {
@@ -132,8 +103,31 @@ fn fold_fullwidth_ascii(ch: char) -> char {
 fn is_answer_punctuation(ch: char) -> bool {
     matches!(
         ch,
-        '。' | '，' | ',' | '！' | '!' | '？' | '?' | '；' | ';' | '、' | '…' | '·' | '.'
-            | '`' | '"' | '\'' | '“' | '”' | '‘' | '’' | '(' | ')' | '（' | '）' | '-' | '_'
+        '。' | '，'
+            | ','
+            | '！'
+            | '!'
+            | '？'
+            | '?'
+            | '；'
+            | ';'
+            | '、'
+            | '…'
+            | '·'
+            | '.'
+            | '`'
+            | '"'
+            | '\''
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+            | '('
+            | ')'
+            | '（'
+            | '）'
+            | '-'
+            | '_'
     )
 }
 
@@ -146,6 +140,17 @@ fn fold_answer(value: &str) -> String {
         .map(fold_fullwidth_ascii)
         .collect::<String>()
         .to_lowercase()
+}
+
+fn judge_guess(answer: &str, vision: &VisionGuess) -> &'static str {
+    if !fold_answer(answer).is_empty() && fold_answer(&vision.guess) == fold_answer(answer) {
+        return "correct";
+    }
+    match vision.is_correct {
+        Some(true) => "correct",
+        Some(false) if !vision.confidence.eq_ignore_ascii_case("low") => "wrong",
+        _ => "unknown",
+    }
 }
 
 fn ai_chat(
@@ -165,6 +170,7 @@ fn ai_chat(
 }
 
 fn comment_effect(
+    generation: u64,
     answer: String,
     guess: String,
     abstract_level: String,
@@ -179,7 +185,7 @@ fn comment_effect(
         "你正在以当前角色本人的人格、口癖和说话风格参加你画我猜。严格遵循宿主提供的角色设定，但本次只输出两段内容，格式必须为：心情|中文。心情必须选择宿主提供的立绘表情名之一；中文是一句自然、简短的角色评论。不要输出日语，不要解释规则，不要使用通用旁白或系统口吻，也不要添加 JSON、Markdown 或其他内容。".to_string(),
         format!("你猜这幅画是‘{guess}’（{abstract_level}）。答案是‘{answer}’，你猜{result_zh}了。请以角色本人语气评价。"),
         true,
-        Continuation::Comment { answer, guess, abstract_level, result },
+        Continuation::Comment { generation, answer, guess, abstract_level, result },
     )
 }
 
@@ -217,7 +223,10 @@ fn parse_reaction_parts(cleaned: &str) -> (String, String) {
     // Some models wrap the reaction in a JSON object.
     if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(cleaned) {
         let emotion = map.get("emotion").and_then(Value::as_str).unwrap_or("正常");
-        let comment = map.get("comment").and_then(Value::as_str).unwrap_or_default();
+        let comment = map
+            .get("comment")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         return (emotion.to_string(), comment.to_string());
     }
     let mut parts = cleaned.split('|');
@@ -236,13 +245,15 @@ fn complete_result(
     abstract_level: String,
     result: String,
     comment: String,
+    emotion: String,
 ) -> PluginResponse<Continuation> {
     PluginResponse::complete(json!({
         "guess": guess,
         "answer": answer,
         "result": result,
         "comment": comment,
-        "abstract_level": abstract_level
+        "abstract_level": abstract_level,
+        "emotion": emotion
     }))
 }
 
@@ -277,12 +288,17 @@ impl Plugin for DrawGuessPlugin {
     fn handle(&mut self, operation: &str, payload: Value) -> PluginResponse<Continuation> {
         match operation {
             "start_round" => {
+                self.generation = self.generation.wrapping_add(1).max(1);
                 self.answer = None;
+                self.last_result = None;
                 ai_chat(
-                    "只输出一个中文名词，用于你画我猜游戏，不要任何解释。名词应该是常见物品，如苹果、飞机、猫等。".to_string(),
+                    "你正在主持你画我猜。只输出一个常见中文名词作为题目，不要解释或添加标点。"
+                        .to_string(),
                     "出题".to_string(),
                     false,
-                    Continuation::Topic,
+                    Continuation::Topic {
+                        generation: self.generation,
+                    },
                 )
             }
             "submit_drawing" => {
@@ -295,11 +311,14 @@ impl Plugin for DrawGuessPlugin {
                 };
                 PluginResponse::ai_vision(
                     AiVisionRequest {
-                        system: "这是用户在你画我猜游戏中的手绘作品。猜画的是什么，并评价抽象程度。只返回 JSON：{\"guess\":\"物品名\",\"confidence\":\"high或low\",\"abstract_level\":\"简单/中等/抽象\"}。".to_string(),
-                        user: "这是什么？".to_string(),
+                        system: "你正在主持你画我猜。先独立识别图中手绘的内容，再将猜测与给出的标准答案比较。仅根据画面作判断，不能因为看到标准答案就臆造图像细节。只返回 JSON：{\"guess\":\"你看到的物品名\",\"is_correct\":true或false,\"confidence\":\"high或low\",\"abstract_level\":\"简单/中等/抽象\"}。如果画面看不清，guess 留空、is_correct 为 false、confidence 为 low。".to_string(),
+                        user: format!("请识别这幅画。标准答案是：{answer}。"),
                         image,
                     },
-                    Continuation::Vision { answer },
+                    Continuation::Vision {
+                        generation: self.generation,
+                        answer,
+                    },
                 )
             }
             "comment" => {
@@ -307,6 +326,7 @@ impl Plugin for DrawGuessPlugin {
                     return PluginResponse::error("当前没有可评论的回合");
                 };
                 comment_effect(
+                    self.generation,
                     context.answer,
                     context.guess,
                     context.abstract_level,
@@ -314,6 +334,7 @@ impl Plugin for DrawGuessPlugin {
                 )
             }
             "reset_round" => {
+                self.generation = self.generation.wrapping_add(1).max(1);
                 self.answer = None;
                 self.last_result = None;
                 PluginResponse::complete(Value::Null)
@@ -337,9 +358,23 @@ impl Plugin for DrawGuessPlugin {
         continuation: Continuation,
         result: PluginHostResult,
     ) -> PluginResponse<Continuation> {
+        let generation = match &continuation {
+            Continuation::Topic { generation }
+            | Continuation::Vision { generation, .. }
+            | Continuation::Comment { generation, .. }
+            | Continuation::TachieEmotion { generation, .. } => *generation,
+        };
+        if generation != self.generation {
+            return PluginResponse::error("本回合已结束");
+        }
         if !result.ok {
-            // Drop the pending answer so a failed round can be restarted cleanly.
-            self.answer = None;
+            if !matches!(
+                &continuation,
+                Continuation::Comment { .. } | Continuation::TachieEmotion { .. }
+            ) {
+                // A failed round service ends the active drawing round.
+                self.answer = None;
+            }
             return PluginResponse::error(if result.error.is_empty() {
                 "宿主服务调用失败".to_string()
             } else {
@@ -347,7 +382,7 @@ impl Plugin for DrawGuessPlugin {
             });
         }
         match continuation {
-            Continuation::Topic => {
+            Continuation::Topic { .. } => {
                 let answer = normalize_topic(result.value.as_str().unwrap_or_default().trim());
                 if answer.is_empty() {
                     return PluginResponse::error("未获取到题目");
@@ -355,77 +390,33 @@ impl Plugin for DrawGuessPlugin {
                 self.answer = Some(answer.clone());
                 PluginResponse::complete(Value::String(answer))
             }
-            Continuation::Vision { answer } => {
+            Continuation::Vision {
+                generation: _,
+                answer,
+            } => {
                 let vision = match parse_vision(&result.value) {
                     Ok(vision) => vision,
                     Err(error) => return PluginResponse::error(error),
                 };
-                // The vision model already named the exact answer, so skip the
-                // second verification chat and judge it correct right away —
-                // regardless of the model's confidence. Without this, a
-                // strict-format slip in the verdict reply (e.g. "是的。") could
-                // wrongly fail an otherwise exact guess.
-                if !fold_answer(&answer).is_empty()
-                    && fold_answer(&vision.guess) == fold_answer(&answer)
-                {
-                    self.answer = None;
-                    self.last_result = Some(RoundResult {
-                        answer: answer.clone(),
-                        guess: vision.guess.clone(),
-                        abstract_level: vision.abstract_level.clone(),
-                        result: "correct".to_string(),
-                    });
-                    return complete_result(
-                        answer,
-                        vision.guess,
-                        vision.abstract_level,
-                        "correct".to_string(),
-                        String::new(),
-                    );
-                }
-                if vision.confidence.eq_ignore_ascii_case("low") || vision.guess.is_empty() {
-                    // Nothing to judge: end the round here without a comment.
-                    self.answer = None;
-                    self.last_result = None;
-                    return complete_result(
-                        answer,
-                        vision.guess,
-                        vision.abstract_level,
-                        "unknown".to_string(),
-                        String::new(),
-                    );
-                }
-                ai_chat(
-                    "只回答 true 或 false。这两个词是否是同类物品或近义词？".to_string(),
-                    format!("‘{}’和‘{}’", vision.guess, answer),
-                    false,
-                    Continuation::Verdict {
-                        answer,
-                        guess: vision.guess,
-                        abstract_level: vision.abstract_level,
-                    },
+                let result_text = judge_guess(&answer, &vision).to_string();
+                self.answer = None;
+                self.last_result = (result_text != "unknown").then(|| RoundResult {
+                    answer: answer.clone(),
+                    guess: vision.guess.clone(),
+                    abstract_level: vision.abstract_level.clone(),
+                    result: result_text.clone(),
+                });
+                complete_result(
+                    answer,
+                    vision.guess,
+                    vision.abstract_level,
+                    result_text,
+                    String::new(),
+                    "正常".to_string(),
                 )
             }
-            Continuation::Verdict {
-                answer,
-                guess,
-                abstract_level,
-            } => {
-                let result_text = if parse_match(&result.value) {
-                    "correct"
-                } else {
-                    "wrong"
-                };
-                self.answer = None;
-                self.last_result = Some(RoundResult {
-                    answer: answer.clone(),
-                    guess: guess.clone(),
-                    abstract_level: abstract_level.clone(),
-                    result: result_text.to_string(),
-                });
-                complete_result(answer, guess, abstract_level, result_text.to_string(), String::new())
-            }
             Continuation::Comment {
+                generation,
                 answer,
                 guess,
                 abstract_level,
@@ -433,26 +424,31 @@ impl Plugin for DrawGuessPlugin {
             } => {
                 let (emotion, comment) =
                     parse_character_reaction(result.value.as_str().unwrap_or_default());
-                self.answer = None;
                 self.last_result = None;
                 PluginResponse::character_emotion(
-                    CharacterEmotionRequest { emotion },
+                    CharacterEmotionRequest {
+                        emotion: emotion.clone(),
+                    },
                     Continuation::TachieEmotion {
+                        generation,
                         answer,
                         guess,
                         abstract_level,
                         result: result_text,
                         comment,
+                        emotion,
                     },
                 )
             }
             Continuation::TachieEmotion {
+                generation: _,
                 answer,
                 guess,
                 abstract_level,
                 result,
                 comment,
-            } => complete_result(answer, guess, abstract_level, result, comment),
+                emotion,
+            } => complete_result(answer, guess, abstract_level, result, comment, emotion),
         }
     }
 }
@@ -466,12 +462,12 @@ mod tests {
     #[test]
     fn round_updates_and_clears_context() {
         let mut plugin = DrawGuessPlugin::default();
-        assert!(matches!(
-            plugin.handle("start_round", json!({})),
-            PluginResponse::Effect { .. }
-        ));
+        let PluginResponse::Effect { continuation, .. } = plugin.handle("start_round", json!({}))
+        else {
+            panic!("starting a round should request a topic");
+        };
         let topic = plugin.resume(
-            Continuation::Topic,
+            continuation,
             PluginHostResult {
                 ok: true,
                 value: Value::String("苹果".to_string()),
@@ -488,35 +484,63 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_topics_and_requires_exact_match_response() {
+    fn stale_topic_response_cannot_replace_the_current_round() {
+        let mut plugin = DrawGuessPlugin::default();
+        let PluginResponse::Effect {
+            continuation: old_topic,
+            ..
+        } = plugin.handle("start_round", json!({}))
+        else {
+            panic!("starting a round should request a topic");
+        };
+        let PluginResponse::Effect {
+            continuation: current_topic,
+            ..
+        } = plugin.handle("start_round", json!({}))
+        else {
+            panic!("starting a round should request a topic");
+        };
+
+        assert!(matches!(
+            plugin.resume(
+                old_topic,
+                PluginHostResult {
+                    ok: true,
+                    value: Value::String("旧题目".to_string()),
+                    error: String::new(),
+                }
+            ),
+            PluginResponse::Error(_)
+        ));
+        let _ = plugin.resume(
+            current_topic,
+            PluginHostResult {
+                ok: true,
+                value: Value::String("当前题目".to_string()),
+                error: String::new(),
+            },
+        );
+        assert!(matches!(
+            plugin.handle("context", Value::Null),
+            PluginResponse::Complete(value)
+                if value.as_str().is_some_and(|context| context.contains("当前题目"))
+        ));
+    }
+
+    #[test]
+    fn normalizes_topics_and_folds_answers() {
         assert_eq!(normalize_topic("题目是：\"苹果\"。\n不要解释"), "苹果");
-        assert!(parse_match(&Value::String(" TRUE ".to_string())));
-        assert!(!parse_match(&Value::String("not true".to_string())));
+        assert_eq!(fold_answer("苹果。"), fold_answer("苹果"));
+        assert_eq!(fold_answer("ＴＶ"), fold_answer("tv"));
     }
 
     #[test]
     fn tolerates_llm_output_variants() {
-        assert!(parse_match(&Value::String("是".to_string())));
-        assert!(parse_match(&Value::String("ＴＲＵＥ".to_string())));
-        assert!(parse_match(&Value::String("yes".to_string())));
-        assert!(!parse_match(&Value::String("不确定".to_string())));
-        assert!(parse_match(&Value::String("是的。".to_string())));
-        assert!(parse_match(&Value::String("是！".to_string())));
-        assert!(parse_match(&Value::String("对的".to_string())));
-        assert!(parse_match(&Value::String("没错".to_string())));
-        assert!(parse_match(&Value::String("true.".to_string())));
-        assert!(!parse_match(&Value::String("不对".to_string())));
-        assert!(!parse_match(&Value::String("不是".to_string())));
-        assert!(!parse_match(&Value::String("算了".to_string())));
-        assert!(!parse_match(&Value::String("对不对".to_string())));
-        assert!(!parse_match(&Value::String("是不像".to_string())));
-        assert!(!parse_match(&Value::String("对不上".to_string())));
-        assert_eq!(fold_answer("苹果。"), fold_answer("苹果"));
-        assert_eq!(fold_answer("ＴＶ"), fold_answer("tv"));
-        assert!(parse_vision(&Value::String(
-            "```json\n{\"guess\":\"猫\",\"confidence\":\"high\"}\n```".to_string()
+        let vision = parse_vision(&Value::String(
+            "```json\n{\"guess\":\"猫\",\"is_correct\":true,\"confidence\":\"high\",\"abstract_level\":\"简单\"}\n```".to_string()
         ))
-        .is_ok());
+        .expect("multimodal JSON response should parse");
+        assert_eq!(judge_guess("小猫", &vision), "correct");
         assert!(parse_vision(&Value::String("不是 JSON".to_string())).is_err());
     }
 
@@ -545,10 +569,10 @@ mod tests {
     }
 
     #[test]
-    fn verdict_ends_the_main_chain_and_comment_runs_as_a_bypass() {
+    fn multimodal_guess_completes_the_main_chain_and_comment_runs_as_a_bypass() {
         let mut plugin = DrawGuessPlugin::default();
         plugin.resume(
-            Continuation::Topic,
+            Continuation::Topic { generation: 0 },
             PluginHostResult {
                 ok: true,
                 value: Value::String("苹果".to_string()),
@@ -562,39 +586,33 @@ mod tests {
             ),
             PluginResponse::Effect { .. }
         ));
-        let verdict = plugin.resume(
+        let completed = plugin.resume(
             Continuation::Vision {
+                generation: 0,
                 answer: "苹果".to_string(),
             },
             PluginHostResult {
                 ok: true,
                 value: Value::String(
-                    "{\"guess\":\"红苹果\",\"confidence\":\"high\",\"abstract_level\":\"简单\"}"
+                    "{\"guess\":\"红苹果\",\"is_correct\":true,\"confidence\":\"high\",\"abstract_level\":\"简单\"}"
                         .to_string(),
                 ),
                 error: String::new(),
             },
         );
-        let PluginResponse::Effect { continuation, .. } = verdict else {
-            panic!("vision should start the verdict chat");
-        };
-        let completed = plugin.resume(
-            continuation,
-            PluginHostResult {
-                ok: true,
-                value: Value::String("true".to_string()),
-                error: String::new(),
-            },
-        );
         let PluginResponse::Complete(value) = completed else {
-            panic!("verdict should complete the main chain");
+            panic!("multimodal vision should complete the main chain");
         };
         assert_eq!(value["result"], "correct");
         assert_eq!(value["comment"], "");
-        assert!(plugin.last_result.is_some(), "comment context must be retained");
+        assert!(
+            plugin.last_result.is_some(),
+            "comment context must be retained"
+        );
 
         // The async comment bypass consumes the retained context.
-        let PluginResponse::Effect { continuation, .. } = plugin.handle("comment", json!({})) else {
+        let PluginResponse::Effect { continuation, .. } = plugin.handle("comment", json!({}))
+        else {
             panic!("comment should start a chat");
         };
         let PluginResponse::Effect { continuation, .. } = plugin.resume(
@@ -621,44 +639,50 @@ mod tests {
                 if value["comment"] == "我一眼就看出来了！"
                     && value["result"] == "correct"
         ));
-        assert!(plugin.last_result.is_none(), "comment context must be consumed");
+        assert!(
+            plugin.last_result.is_none(),
+            "comment context must be consumed"
+        );
     }
 
     #[test]
-    fn exact_vision_guess_completes_as_correct_without_verdict_chat() {
+    fn exact_vision_guess_is_judged_from_the_multimodal_response() {
         let mut plugin = DrawGuessPlugin::default();
         plugin.resume(
-            Continuation::Topic,
+            Continuation::Topic { generation: 0 },
             PluginHostResult {
                 ok: true,
                 value: Value::String("苹果".to_string()),
                 error: String::new(),
             },
         );
-        // The vision model names the exact answer (with trailing punctuation);
-        // the round must complete as correct without a second verification chat.
+        // An exact guess overrides a contradictory verdict in the same response.
         let completed = plugin.resume(
             Continuation::Vision {
+                generation: 0,
                 answer: "苹果".to_string(),
             },
             PluginHostResult {
                 ok: true,
                 value: Value::String(
-                    "{\"guess\":\"苹果。\",\"confidence\":\"high\",\"abstract_level\":\"简单\"}"
+                    "{\"guess\":\"苹果。\",\"is_correct\":false,\"confidence\":\"high\",\"abstract_level\":\"简单\"}"
                         .to_string(),
                 ),
                 error: String::new(),
             },
         );
         let PluginResponse::Complete(value) = completed else {
-            panic!("exact guess should complete without a verdict chat");
+            panic!("exact guess should complete from the multimodal response");
         };
         assert_eq!(value["result"], "correct");
-        assert!(plugin.last_result.is_some(), "comment context must be retained");
+        assert!(
+            plugin.last_result.is_some(),
+            "comment context must be retained"
+        );
 
         // An exact guess is still correct when the model marked it low-confidence.
         plugin.resume(
-            Continuation::Topic,
+            Continuation::Topic { generation: 0 },
             PluginHostResult {
                 ok: true,
                 value: Value::String("月亮".to_string()),
@@ -667,12 +691,13 @@ mod tests {
         );
         let completed = plugin.resume(
             Continuation::Vision {
+                generation: 0,
                 answer: "月亮".to_string(),
             },
             PluginHostResult {
                 ok: true,
                 value: Value::String(
-                    "{\"guess\":\"月亮\",\"confidence\":\"low\",\"abstract_level\":\"简单\"}"
+                    "{\"guess\":\"月亮\",\"is_correct\":false,\"confidence\":\"low\",\"abstract_level\":\"简单\"}"
                         .to_string(),
                 ),
                 error: String::new(),
@@ -689,6 +714,7 @@ mod tests {
         let mut plugin = DrawGuessPlugin::default();
         let response = plugin.resume(
             Continuation::Comment {
+                generation: 0,
                 answer: "苹果".to_string(),
                 guess: "苹果".to_string(),
                 abstract_level: "简单".to_string(),
@@ -722,6 +748,98 @@ mod tests {
             PluginResponse::Complete(value)
                 if value["comment"] == "一眼就被我看出来啦！"
                     && value["result"] == "正确"
+        ));
+    }
+
+    #[test]
+    fn stale_comment_from_previous_round_preserves_the_new_answer() {
+        let mut plugin = DrawGuessPlugin::default();
+        let PluginResponse::Effect {
+            continuation: first_topic,
+            ..
+        } = plugin.handle("start_round", json!({}))
+        else {
+            panic!("starting a round should request a topic");
+        };
+        let _ = plugin.resume(
+            first_topic,
+            PluginHostResult {
+                ok: true,
+                value: Value::String("苹果".to_string()),
+                error: String::new(),
+            },
+        );
+        let PluginResponse::Effect {
+            continuation: vision,
+            ..
+        } = plugin.handle(
+            "submit_drawing",
+            json!({ "imageB64": "data:image/png;base64,AQID" }),
+        )
+        else {
+            panic!("submitting a drawing should request vision");
+        };
+        let _ = plugin.resume(
+            vision,
+            PluginHostResult {
+                ok: true,
+                value: Value::String(
+                    r#"{"guess":"苹果","confidence":"high","abstract_level":"简单"}"#.to_string(),
+                ),
+                error: String::new(),
+            },
+        );
+        let PluginResponse::Effect {
+            continuation: previous_comment,
+            ..
+        } = plugin.handle("comment", Value::Null)
+        else {
+            panic!("completed round should allow a character comment");
+        };
+        let PluginResponse::Effect {
+            continuation: failed_previous_comment,
+            ..
+        } = plugin.handle("comment", Value::Null)
+        else {
+            panic!("completed round should allow another pending comment");
+        };
+
+        let PluginResponse::Effect {
+            continuation: next_topic,
+            ..
+        } = plugin.handle("start_round", json!({}))
+        else {
+            panic!("starting the next round should request a topic");
+        };
+        let _ = plugin.resume(
+            next_topic,
+            PluginHostResult {
+                ok: true,
+                value: Value::String("香蕉".to_string()),
+                error: String::new(),
+            },
+        );
+
+        let _ = plugin.resume(
+            previous_comment,
+            PluginHostResult {
+                ok: true,
+                value: Value::String("开心|上一题的延迟评论".to_string()),
+                error: String::new(),
+            },
+        );
+        let _ = plugin.resume(
+            failed_previous_comment,
+            PluginHostResult {
+                ok: false,
+                value: Value::Null,
+                error: "comment service unavailable".to_string(),
+            },
+        );
+        assert!(matches!(
+            plugin.handle("context", Value::Null),
+            PluginResponse::Complete(value)
+                if value.as_str().is_some_and(|context| context.contains("香蕉"))
         ));
     }
 }
