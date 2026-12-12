@@ -2,7 +2,7 @@
   "id": "dev.yrchat.draw-guess",
   "name": "你画我猜",
   "description": "使用 YRChat 当前配置的多模态模型出题、识别画作并进行角色化回应。",
-  "version": "1.1.5",
+  "version": "1.2.0",
   "api_version": 1,
   "kind": "app",
   "engines": { "yrchat": ">=0.5.1 <1.0.0" },

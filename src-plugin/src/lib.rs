@@ -81,10 +81,27 @@ fn normalize_topic(value: &str) -> String {
     without_label
         .trim_start_matches(['：', ':'])
         .trim_matches(['"', '\'', '“', '”', '《', '》', '。', '.', '！', '!'])
+        .replace(['·', '(', ')', '（', '）'], " ")
         .trim()
         .chars()
         .take(16)
         .collect()
+}
+
+/// Topic categories the UI offers; anything else falls back to "任意".
+const CATEGORIES: [&str; 6] = ["任意", "动物", "食物", "日常用品", "自然", "交通"];
+
+/// Resolves the requested topic category against the whitelist.
+fn requested_category(payload: &Value) -> &'static str {
+    let requested = payload
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    CATEGORIES
+        .iter()
+        .copied()
+        .find(|category| *category == requested)
+        .unwrap_or("任意")
 }
 
 /// Maps full-width ASCII letters (e.g. ＴＲＵＥ) to their ASCII form.
@@ -182,7 +199,7 @@ fn comment_effect(
         _ => "没看懂",
     };
     ai_chat(
-        "你正在以当前角色本人的人格、口癖和说话风格参加你画我猜。严格遵循宿主提供的角色设定，但本次只输出两段内容，格式必须为：心情|中文。心情必须选择宿主提供的立绘表情名之一；中文是一句自然、简短的角色评论。不要输出日语，不要解释规则，不要使用通用旁白或系统口吻，也不要添加 JSON、Markdown 或其他内容。".to_string(),
+        "你正在以当前角色本人的人格、口癖和说话风格参加你画我猜。严格遵循宿主提供的角色设定，但本次只输出两段内容，格式必须为：心情|中文。心情必须选择宿主提供的立绘表情名之一；中文是一句自然、简短的角色评论。不要输出日语，不要解释规则，不要使用通用旁白或系统口吻，也不要添加 JSON、Markdown 或其他内容。评论里不要使用中点、括号，也不要使用全大写的英文单词。".to_string(),
         format!("你猜这幅画是‘{guess}’（{abstract_level}）。答案是‘{answer}’，你猜{result_zh}了。请以角色本人语气评价。"),
         true,
         Continuation::Comment { generation, answer, guess, abstract_level, result },
@@ -200,22 +217,60 @@ fn parse_vision(value: &Value) -> Result<VisionGuess, String> {
         .strip_suffix("```")
         .unwrap_or(without_prefix)
         .trim();
-    serde_json::from_str(clean)
-        .map_err(|error| format!("无法解析视觉模型输出：{error}，原始内容：{raw}"))
+    serde_json::from_str(clean).map_err(|_| "没能读懂识别结果，请再提交一次".to_string())
+}
+
+/// Strips characters and all-caps words the UI must never show.
+fn sanitize_comment(text: &str, limit: usize) -> String {
+    strip_caps_words(
+        &text.replace(['\r', '\n', '"', '“', '”', '·', '(', ')', '（', '）'], " "),
+    )
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .chars()
+    .take(limit)
+    .collect()
+}
+
+/// Drops runs of two or more consecutive ASCII capitals that form a whole
+/// word. A capital run followed by an ASCII lowercase letter is a mixed-case
+/// word such as a character name and is kept, as are single capitals.
+fn strip_caps_words(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut kept = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index].is_ascii_uppercase() {
+            let start = index;
+            while index < chars.len() && chars[index].is_ascii_uppercase() {
+                index += 1;
+            }
+            let mixed_case = chars
+                .get(index)
+                .is_some_and(|next| next.is_ascii_lowercase());
+            if index - start == 1 || mixed_case {
+                kept.extend(chars[start..index].iter());
+            }
+            continue;
+        }
+        kept.push(chars[index]);
+        index += 1;
+    }
+    kept
 }
 
 fn parse_character_reaction(value: &str) -> (String, String) {
     let cleaned = value.trim().trim_matches('`').replace(['\r', '\n'], "");
     let (emotion, comment) = parse_reaction_parts(&cleaned);
     let emotion = emotion.trim().trim_matches(['"', '\'', '“', '”']);
-    let comment = comment.trim().trim_matches(['"', '“', '”']);
     (
         if emotion.is_empty() || emotion.chars().count() > 24 {
             "正常".to_string()
         } else {
             emotion.to_string()
         },
-        comment.chars().take(60).collect(),
+        sanitize_comment(&comment, 60),
     )
 }
 
@@ -291,9 +346,15 @@ impl Plugin for DrawGuessPlugin {
                 self.generation = self.generation.wrapping_add(1).max(1);
                 self.answer = None;
                 self.last_result = None;
-                ai_chat(
+                let category = requested_category(&payload);
+                let system = if category == "任意" {
                     "你正在主持你画我猜。只输出一个常见中文名词作为题目，不要解释或添加标点。"
-                        .to_string(),
+                        .to_string()
+                } else {
+                    format!("你正在主持你画我猜。只输出一个属于「{category}」类别的常见中文名词作为题目，不要解释或添加标点。")
+                };
+                ai_chat(
+                    system,
                     "出题".to_string(),
                     false,
                     Continuation::Topic {
@@ -448,7 +509,17 @@ impl Plugin for DrawGuessPlugin {
                 result,
                 comment,
                 emotion,
-            } => complete_result(answer, guess, abstract_level, result, comment, emotion),
+            } => complete_result(
+                answer,
+                guess,
+                abstract_level,
+                result,
+                // The comment already passed through the sanitizer when the
+                // reaction was parsed; running it again is idempotent and
+                // guards any path that reaches here unsanitized.
+                sanitize_comment(&comment, 60),
+                emotion,
+            ),
         }
     }
 }
@@ -532,6 +603,22 @@ mod tests {
         assert_eq!(normalize_topic("题目是：\"苹果\"。\n不要解释"), "苹果");
         assert_eq!(fold_answer("苹果。"), fold_answer("苹果"));
         assert_eq!(fold_answer("ＴＶ"), fold_answer("tv"));
+    }
+
+    #[test]
+    fn normalizes_topics_without_banned_characters() {
+        assert_eq!(normalize_topic("题目是：\"苹果\"。"), "苹果");
+        let topic = normalize_topic("太阳（简单）");
+        assert_eq!(topic, "太阳 简单");
+        assert!(!topic.contains(['·', '(', ')', '（', '）']));
+    }
+
+    #[test]
+    fn sanitizes_comments_before_they_reach_the_ui() {
+        let cleaned = sanitize_comment("这画 AI 都认不出（真的）· 抽象", 60);
+        assert!(!cleaned.contains("AI"));
+        assert!(!cleaned.contains(['·', '(', ')', '（', '）']));
+        assert!(sanitize_comment("YRChat 觉得很像", 60).contains("YRChat"));
     }
 
     #[test]
